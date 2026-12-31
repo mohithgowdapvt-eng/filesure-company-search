@@ -1,6 +1,6 @@
 # Codex — FileSure company search
 
-Original shared conversation: https://chatgpt.com/s/cx_6b36919940688191a32ba1a5bf750da8
+Original shared conversation: https://chatgpt.com/s/cx_6b3695ea88048191b78daa7df03a8986
 
 Direct Markdown export of the shared snapshot, including visible prompts, responses and activity. No wording was rewritten.
 
