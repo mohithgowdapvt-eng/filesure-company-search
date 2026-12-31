@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>FileSure browser regression checks</title>
+<style>
+  body { font: 16px/1.6 system-ui; color: #132340; margin: 2em; }
+  iframe { position: absolute; left: -2000px; border: 0; }
+  .fail { color: #aa1622; }
+</style>
+<h1>FileSure browser checks</h1>
+<ol id="results"></ol>
+<p id="summary" role="status">Running…</p>
+<script>
+'use strict';
+const sizes = [[1440,900], [1280,800], [991,800], [768,1024], [591,800], [390,844], [360,800], [320,720]];
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+
+async function verifyDirectory(frame) {
+  const doc = frame.contentDocument;
+  const csv = await fetch('../companies.csv').then(response => response.text());
+  const records = frame.contentWindow.CompanyCSV.parse(csv);
+  const remaining = new Map(records.map(row => [row.company_number, row]));
+  let previous = '';
+  for (let page = 1; page <= 60; page++) {
+    for (const row of doc.querySelectorAll('#rows tr')) {
+      const cin = row.querySelector('.cin span').textContent;
+      const expected = remaining.get(cin);
+      check(expected, 'Duplicate or unexpected company ' + cin);
+      check(!previous || previous >= expected.incorporated, 'Incorrect date order on page ' + page);
+      previous = expected.incorporated;
+      const amount = '₹' + Number(expected.paid_up_capital_inr).toLocaleString('en-IN');
+      check(row.querySelector('.capital').textContent === amount, 'Incorrect capital for ' + cin);
+      check([...row.cells].every(cell => cell.scrollWidth <= cell.clientWidth + 1),
+        'A cell overflows for ' + cin);
+      remaining.delete(cin);
+    }
+    if (page < 60) doc.querySelector('#nextPage').click();
+  }
+  check(remaining.size === 0 && doc.querySelector('#nextPage').disabled, 'Incomplete directory.');
+}
+
+function verify(frame) {
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  check(doc, 'Serve the project over local HTTP to run these checks.');
+  const find = selector => doc.querySelector(selector);
+  const fontSize = selector => parseFloat(win.getComputedStyle(find(selector)).fontSize);
+  const summary = find('#summary');
+  check(/600 fictional companies/.test(summary.innerText) && summary.offsetHeight > 0 &&
+    summary.getBoundingClientRect().bottom <= find('#searchForm').getBoundingClientRect().top,
+    'The fictional-data notice should be visible above search.');
+  check(find('#count').textContent === '600', 'Expected all companies at startup.');
+  const sort = find('#sortBy');
+  const choose = order => {
+    sort.value = order;
+    sort.dispatchEvent(new win.Event('change'));
+  };
+  const firstCIN = () => find('.cin span').textContent;
+  check(sort.value === 'newest' && find('time').dateTime === '2024-12-17' &&
+    find('.capital').textContent === '₹4,82,00,000', 'Wrong initial order or capital format.');
+  check(find('th:last-child').textContent === 'Paid-up Capital' &&
+    [...doc.querySelectorAll('#rows tr')].every(row => row.cells.length === 6 &&
+      row.querySelector('.capital').getBoundingClientRect().right <= row.getBoundingClientRect().right),
+    'Missing or clipped capital column.');
+  find('#nextPage').click();
+  check(firstCIN() === 'U35223KL2024PLC106439', 'Newest order should extend across pages.');
+  choose('highest');
+  check(find('#prev').disabled && find('.capital').textContent === '₹4,99,00,000',
+    'Changing order should return to page one with the largest amount first.');
+  check(doc.documentElement.scrollWidth <= win.innerWidth &&
+    sort.getBoundingClientRect().right <= win.innerWidth, 'Long sort option overflows the screen.');
+  find('#nextPage').click();
+  check(sort.value === 'highest' && firstCIN() === 'U42886WB2002PTC140278', 'Capital order lost on page two.');
+  choose('lowest');
+  check(find('.capital').textContent === '₹2,00,000', 'Wrong lowest capital.');
+  choose('oldest');
+  check(find('time').dateTime === '1985-01-05', 'Wrong oldest company.');
+  choose('name');
+  check(find('.company').textContent === 'Aarohan Agro Limited', 'Wrong alphabetical order.');
+  find('#query').value = 'Aarohan Foods Pvt Ltd';
+  find('#searchForm').requestSubmit();
+  check(sort.value === 'best', 'Search must restore best match.');
+  const rows = [...doc.querySelectorAll('#rows tr')];
+  check(rows.length === 4 && rows.slice(0, 2).every(row =>
+    row.querySelector('.company').innerText === 'Aarohan Foods Private Limited') &&
+    rows.slice(2).every(row => row.querySelector('.former.hit')), 'Unexpected result order or former-name label.');
+  check(fontSize('.cin span') >= 14 && fontSize('.former') >= 14 && fontSize('td:nth-child(3)') >= 14,
+    'Company numbers, former names and state text must be legible.');
+  check(doc.documentElement.scrollWidth <= win.innerWidth, 'Horizontal overflow.');
+  for (const row of rows) {
+    const number = row.querySelector('.cin span');
+    const copy = row.querySelector('.copy');
+    const bounds = row.getBoundingClientRect();
+    check(number.innerText.length === 21 && number.getBoundingClientRect().right <= copy.getBoundingClientRect().left &&
+      copy.getBoundingClientRect().right <= number.closest('td').getBoundingClientRect().right + 1,
+      'CIN or copy control overlaps a neighbouring column.');
+    check(row.querySelector('.badge').getBoundingClientRect().right <= bounds.right, 'Status badge is clipped.');
+  }
+  if (frame.width === '390') {
+    check(rows[1].getBoundingClientRect().bottom <= win.innerHeight, 'Both current registrations should fit on the first screen.');
+  }
+  choose('newest');
+  check(firstCIN() === 'U86370TN2015PTC152471' && find('#rows tr .former.hit'),
+    'A former match should keep its label after sorting.');
+  choose('best');
+  check(firstCIN() === 'U26090DL2003PTC124112', 'Best match should restore relevance.');
+  choose('highest');
+  const status = find('#statusFilter');
+  status.value = 'Under Liquidation';
+  status.dispatchEvent(new win.Event('change'));
+  check(find('#count').innerText === '2', 'Status should select the two current registrations.');
+  check(sort.value === 'highest' && firstCIN() === 'U30439MH2002PTC168500',
+    'Filtering should retain the selected order.');
+  const style = win.getComputedStyle(status);
+  const measure = doc.createElement('span');
+  measure.style.cssText = 'position:absolute;white-space:nowrap';
+  measure.style.font = style.font;
+  measure.textContent = status.selectedOptions[0].text;
+  doc.body.append(measure);
+  check(measure.offsetWidth <= status.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    'The longest status is truncated.');
+  find('#stateFilter').value = 'Telangana';
+  find('#stateFilter').dispatchEvent(new win.Event('change'));
+  check(find('#count').innerText === '0' && find('#recover').innerText === 'Clear filters', 'Filter mismatch.');
+  find('#recover').click();
+  check(find('#count').innerText === '4' && find('#query').value === 'Aarohan Foods Pvt Ltd', 'Filter recovery lost the search.');
+  check(sort.value === 'highest', 'Filter recovery lost the order.');
+  find('#clearQuery').click();
+  check(sort.value === 'newest' && find('#count').innerText === '600', 'Clearing search should restore newest first.');
+  status.value = 'Under Liquidation';
+  status.dispatchEvent(new win.Event('change'));
+  choose('name');
+  find('#reset').click();
+  check(!status.value && sort.value === 'newest' && find('#count').innerText === '600',
+    'Clear all should reset the filters and sort even without a query.');
+  find('#query').value = 'U56674RJ1991PTC160418';
+  find('#searchForm').requestSubmit();
+  choose('lowest');
+  check(firstCIN() === 'U56674RJ1991PTC160417' && !find('#cinNotice').hidden &&
+    find('#query').value === 'U56674RJ1991PTC160418', 'Sorting must preserve the CIN warning and input.');
+
+  for (const [typed, suggestion, count] of [
+    ['Everline Foods Pvt Lttd', 'Everline Foods Pvt Ltd', 1],
+    ['Everline Foods Pvt Lyd', 'Everline Foods Pvt Ltd', 1],
+    ['1ndrayaniChemicalsPrivateLimited', 'Indrayani Chemicals Private Limited', 3]
+  ]) {
+    find('#query').value = typed;
+    find('#searchForm').requestSubmit();
+    check(find('#query').value === typed && find('#correction').innerText === suggestion &&
+      find('#correction').offsetHeight > 0, 'Missing or silent spelling correction for ' + typed);
+    check(find('#label').innerText === 'Possible matches' && doc.querySelectorAll('#rows tr').length === count,
+      'Unexpected possible matches for ' + typed);
+    if (suggestion.startsWith('Everline')) {
+      check(find('.former.hit')?.innerText.includes(suggestion) &&
+        find('.company').innerText === 'Quillon Agro India Private Limited', 'Missing former name or registration.');
+    }
+    check(doc.documentElement.scrollWidth <= win.innerWidth, 'Suggestion extends beyond the screen.');
+    find('#correction').click();
+    check(find('#query').value === suggestion && find('#label').innerText === 'Search results' &&
+      doc.querySelectorAll('#rows tr').length === count, 'Accepting the suggestion changed the result count.');
+  }
+}
+
+async function run() {
+  let passed = 0;
+  for (const [width, height] of sizes) {
+    const item = document.createElement('li');
+    document.querySelector('#results').append(item);
+    const frame = document.createElement('iframe');
+    frame.width = width;
+    frame.height = height;
+    frame.src = '../FileSure.html';
+    const ready = new Promise(resolve => { frame.onload = resolve; });
+    document.body.append(frame);
+    await ready;
+    item.textContent = width + ' × ' + height;
+    try {
+      if (width === 991) {
+        await verifyDirectory(frame);
+        frame.contentDocument.querySelector('[aria-label="Page 1"]').click();
+      }
+      verify(frame);
+      item.textContent += ' passed';
+      passed++;
+    } catch (error) {
+      item.className = 'fail';
+      item.textContent += ' failed — ' + error.message;
+    }
+    frame.remove();
+  }
+  document.querySelector('#summary').textContent = passed + ' of ' + sizes.length + ' layouts passed.';
+}
+run();
+</script>
+</html>
